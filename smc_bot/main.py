@@ -171,7 +171,7 @@ def save_state(path, state):
 
 
 # --------------------------------------------------------------------------- #
-def process_symbol(sym, bars, state, tg, force_status=False, news=None):
+def process_symbol(sym, bars, state, tg, force_status=False, news=None, status_to=None):
     cfg = S.SYMBOLS[sym]
     d = cfg["decimals"]
     if len(bars) < 1500:
@@ -188,10 +188,26 @@ def process_symbol(sym, bars, state, tg, force_status=False, news=None):
                 msg = format_event(sym, ev, d)
                 if msg:
                     tg.send(msg)
-    if last is None or force_status:
+    if last is None or force_status or status_to:
         nxt = [w for w in (news or []) if w.end > time.time()] if cfg.get("news_filter", True) else []
-        tg.send(status_text(sym, res, d, nxt[0] if nxt else None))
+        txt = status_text(sym, res, d, nxt[0] if nxt else None)
+        if last is None or force_status:
+            tg.send(txt)                       # everyone
+        else:
+            tg.send(txt, to=sorted(status_to))  # only the chat(s) that asked
     st["last_bar"] = newest
+
+
+SYMBOL_ALIASES = {
+    "gold": ["XAUUSD"], "xau": ["XAUUSD"], "xauusd": ["XAUUSD"],
+    "btc": ["BTCUSD"], "bitcoin": ["BTCUSD"], "btcusd": ["BTCUSD"],
+}
+
+HELP_TEXT = ("🤖 <b>Commands</b>\n"
+             "/status — both markets\n"
+             "/status gold — XAUUSD only\n"
+             "/status btc — BTCUSD only\n"
+             "Replies come with the next check (within 5 min).")
 
 
 def run_once(args):
@@ -217,6 +233,16 @@ def run_once(args):
             sent.append(w.event_t)
     state["news_sent"] = sent[-50:]
 
+    # Telegram commands sent since the last run: /status, /status gold, /help
+    asked: dict[str, set] = {}
+    cmds, state["tg_offset"] = tg.get_commands(state.get("tg_offset"))
+    for chat, cmd, arg in cmds:
+        if cmd in ("/status", "status"):
+            for sym in SYMBOL_ALIASES.get(arg, list(S.SYMBOLS)):
+                asked.setdefault(sym, set()).add(chat)
+        elif cmd in ("/help", "/start", "help"):
+            tg.send(HELP_TEXT, to=[chat])
+
     csv_map = dict(x.split("=", 1) for x in (args.csv or []))
     for sym, cfg in S.SYMBOLS.items():
         try:
@@ -224,7 +250,8 @@ def run_once(args):
                 bars = load_csv(csv_map[sym])
             else:
                 bars = closed_only(fetch_twelvedata(cfg["data_symbol"], S.ENTRY_TF, S.HISTORY_BARS), S.ENTRY_TF)
-            process_symbol(sym, bars, state, tg, force_status=args.status, news=news)
+            process_symbol(sym, bars, state, tg, force_status=args.status, news=news,
+                           status_to=asked.get(sym))
         except DataError as e:
             print(f"{sym}: {e}")
         except Exception:
